@@ -1,1 +1,468 @@
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("IosLowGfxUI")
+if oldGui then
+	oldGui:Destroy()
+end
+
+local function safeRun(label, fn, ...)
+	local args = { ... }
+	local ok, err = pcall(function()
+		return fn(table.unpack(args))
+	end)
+	if not ok then
+		warn(string.format("[%s] %s", tostring(label), tostring(err)))
+	end
+	return ok
+end
+
+local function tween(obj, info, props)
+	local tw = TweenService:Create(obj, info, props)
+	tw:Play()
+	return tw
+end
+
+-- จังหวะค่อยๆ ไป ลื่นๆ แบบ iOS
+local openTween = TweenInfo.new(0.46, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local closeTween = TweenInfo.new(0.38, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+local switchTween = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local uiTween = TweenInfo.new(0.28, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+
+-- เก็บค่าเดิมเพื่อคืนสภาพเวลาปิดสคริปต์
+local backup = {
+	lighting = {
+		GlobalShadows = Lighting.GlobalShadows,
+		Brightness = Lighting.Brightness,
+		ExposureCompensation = Lighting.ExposureCompensation,
+		EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+		EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale
+	},
+	postEffects = {}, -- [Instance] = bool
+	effects = {},     -- [Instance] = bool
+	decals = {},      -- [Instance] = number
+	parts = {}        -- [BasePart] = Enum.Material
+}
+
+local watcherConn = nil
+local gfxActive = false
+local busySwitch = false
+
+local function isHeavyEffect(obj)
+	return obj:IsA("ParticleEmitter")
+		or obj:IsA("Trail")
+		or obj:IsA("Beam")
+		or obj:IsA("Fire")
+		or obj:IsA("Smoke")
+		or obj:IsA("Sparkles")
+end
+
+local function isPostEffect(obj)
+	return obj:IsA("BloomEffect")
+		or obj:IsA("DepthOfFieldEffect")
+		or obj:IsA("SunRaysEffect")
+		or obj:IsA("ColorCorrectionEffect")
+end
+
+local function isOwnCharacterPart(obj)
+	local char = player.Character
+	return char ~= nil and obj:IsDescendantOf(char)
+end
+
+local function applyLightComfort(enableLow)
+	safeRun("LightComfort", function()
+		if enableLow then
+			Lighting.GlobalShadows = false
+			Lighting.Brightness = 1.65
+			Lighting.ExposureCompensation = 0
+			pcall(function()
+				Lighting.EnvironmentSpecularScale = 0
+				Lighting.EnvironmentDiffuseScale = 0.25
+			end)
+		else
+			Lighting.GlobalShadows = backup.lighting.GlobalShadows
+			Lighting.Brightness = backup.lighting.Brightness
+			Lighting.ExposureCompensation = backup.lighting.ExposureCompensation
+			pcall(function()
+				Lighting.EnvironmentSpecularScale = backup.lighting.EnvironmentSpecularScale
+				Lighting.EnvironmentDiffuseScale = backup.lighting.EnvironmentDiffuseScale
+			end)
+		end
+
+		for _, obj in ipairs(Lighting:GetDescendants()) do
+			if isPostEffect(obj) then
+				if enableLow then
+					if backup.postEffects[obj] == nil then
+						backup.postEffects[obj] = obj.Enabled
+					end
+					pcall(function()
+						obj.Enabled = false
+					end)
+				elseif backup.postEffects[obj] ~= nil then
+					local prev = backup.postEffects[obj]
+					backup.postEffects[obj] = nil
+					pcall(function()
+						obj.Enabled = prev
+					end)
+				end
+			end
+		end
+	end)
+end
+
+local function processObject(obj, enableLow)
+	if isHeavyEffect(obj) then
+		if enableLow then
+			if backup.effects[obj] == nil then
+				backup.effects[obj] = obj.Enabled
+			end
+			pcall(function()
+				obj.Enabled = false
+			end)
+		elseif backup.effects[obj] ~= nil then
+			local prev = backup.effects[obj]
+			backup.effects[obj] = nil
+			pcall(function()
+				obj.Enabled = prev
+			end)
+		end
+	elseif obj:IsA("Decal") or obj:IsA("Texture") then
+		if enableLow then
+			if backup.decals[obj] == nil then
+				backup.decals[obj] = obj.Transparency
+			end
+			pcall(function()
+				-- ซ่อนเฉพาะ Texture/Decal ที่รกเกินไป แต่คงความชัดเจนพื้นฐาน
+				obj.Transparency = 1
+			end)
+		elseif backup.decals[obj] ~= nil then
+			local prev = backup.decals[obj]
+			backup.decals[obj] = nil
+			pcall(function()
+				obj.Transparency = prev
+			end)
+		end
+	elseif obj:IsA("BasePart") and not isOwnCharacterPart(obj) then
+		if enableLow then
+			if backup.parts[obj] == nil then
+				backup.parts[obj] = obj.Material
+			end
+			-- ปรับเป็น SmoothPlastic เพื่อลดแรงเรนเดอร์ผิวซับซ้อน แต่ยังแยกสีและรูปทรงสบายตา
+			if obj.Material ~= Enum.Material.SmoothPlastic then
+				pcall(function()
+					obj.Material = Enum.Material.SmoothPlastic
+				end)
+			end
+		elseif backup.parts[obj] ~= nil then
+			local prevMat = backup.parts[obj]
+			backup.parts[obj] = nil
+			pcall(function()
+				obj.Material = prevMat
+			end)
+		end
+	end
+end
+
+local function scanWorld(enableLow)
+	safeRun("ScanWorld", function()
+		local count = 0
+		for _, desc in ipairs(Workspace:GetDescendants()) do
+			processObject(desc, enableLow)
+			count += 1
+			if count % 450 == 0 then
+				task.wait()
+			end
+		end
+	end)
+end
+
+local function setWatcher(active)
+	if watcherConn then
+		watcherConn:Disconnect()
+		watcherConn = nil
+	end
+	if active then
+		watcherConn = Workspace.DescendantAdded:Connect(function(obj)
+			if gfxActive then
+				processObject(obj, true)
+			end
+		end)
+	end
+end
+
+-- สร้าง UI สไตล์ iOS คลีนๆ
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "IosLowGfxUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = playerGui
+
+local pillBtn = Instance.new("TextButton")
+pillBtn.Name = "PillToggle"
+pillBtn.Size = UDim2.fromOffset(108, 36)
+pillBtn.Position = UDim2.fromOffset(16, 76)
+pillBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 30)
+pillBtn.BackgroundTransparency = 0.14
+pillBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+pillBtn.Text = "Low GFX"
+pillBtn.Font = Enum.Font.GothamSemibold
+pillBtn.TextSize = 13
+pillBtn.BorderSizePixel = 0
+pillBtn.Parent = screenGui
+
+Instance.new("UICorner", pillBtn).CornerRadius = UDim.new(1, 0)
+local pillStroke = Instance.new("UIStroke", pillBtn)
+pillStroke.Color = Color3.fromRGB(255, 255, 255)
+pillStroke.Transparency = 0.86
+pillStroke.Thickness = 1
+
+local card = Instance.new("Frame")
+card.Name = "MainCard"
+card.Size = UDim2.fromOffset(316, 192)
+card.Position = UDim2.fromOffset(132, 76)
+card.BackgroundColor3 = Color3.fromRGB(24, 24, 27)
+card.BackgroundTransparency = 0.08
+card.BorderSizePixel = 0
+card.Active = true
+card.Parent = screenGui
+
+Instance.new("UICorner", card).CornerRadius = UDim.new(0, 20)
+local cardStroke = Instance.new("UIStroke", card)
+cardStroke.Color = Color3.fromRGB(255, 255, 255)
+cardStroke.Transparency = 0.88
+cardStroke.Thickness = 1
+
+local cardScale = Instance.new("UIScale", card)
+cardScale.Scale = 1
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 42)
+header.BackgroundTransparency = 1
+header.Active = true
+header.Parent = card
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -64, 1, 0)
+titleLabel.Position = UDim2.fromOffset(16, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextColor3 = Color3.fromRGB(245, 245, 247)
+titleLabel.Text = "Comfort Low GFX"
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 15
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = header
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.Position = UDim2.new(1, -40, 0.5, -14)
+closeBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.BackgroundTransparency = 0.9
+closeBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
+closeBtn.Text = "×"
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 16
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = header
+
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
+
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -32, 0, 1)
+divider.Position = UDim2.fromOffset(16, 42)
+divider.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+divider.BackgroundTransparency = 0.9
+divider.BorderSizePixel = 0
+divider.Parent = card
+
+-- แถวสวิตช์เปิด-ปิดลดกราฟิก
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -32, 0, 46)
+row.Position = UDim2.fromOffset(16, 56)
+row.BackgroundColor3 = Color3.fromRGB(36, 36, 40)
+row.BackgroundTransparency = 0.25
+row.BorderSizePixel = 0
+row.Parent = card
+
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 12)
+
+local rowLabel = Instance.new("TextLabel")
+rowLabel.Size = UDim2.new(1, -76, 1, 0)
+rowLabel.Position = UDim2.fromOffset(14, 0)
+rowLabel.BackgroundTransparency = 1
+rowLabel.TextColor3 = Color3.fromRGB(240, 240, 245)
+rowLabel.Text = "โหมดลดกราฟิก (สบายตา)"
+rowLabel.Font = Enum.Font.GothamSemibold
+rowLabel.TextSize = 13
+rowLabel.TextXAlignment = Enum.TextXAlignment.Left
+rowLabel.Parent = row
+
+local track = Instance.new("TextButton")
+track.Size = UDim2.fromOffset(50, 28)
+track.Position = UDim2.new(1, -62, 0.5, -14)
+track.BackgroundColor3 = Color3.fromRGB(72, 72, 78)
+track.Text = ""
+track.AutoButtonColor = false
+track.BorderSizePixel = 0
+track.Parent = row
+
+Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+local thumb = Instance.new("Frame")
+thumb.Size = UDim2.fromOffset(22, 22)
+thumb.Position = UDim2.fromOffset(3, 3)
+thumb.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+thumb.BorderSizePixel = 0
+thumb.Parent = track
+
+Instance.new("UICorner", thumb).CornerRadius = UDim.new(1, 0)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -32, 0, 66)
+statusLabel.Position = UDim2.fromOffset(16, 114)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextColor3 = Color3.fromRGB(174, 174, 182)
+statusLabel.Text = "สถานะ: ปิดอยู่ • แสงและพื้นผิวปกติ"
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 12
+statusLabel.TextWrapped = true
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+statusLabel.Parent = card
+
+local function toggleGraphics(enable)
+	if busySwitch or gfxActive == enable then
+		return
+	end
+	busySwitch = true
+	gfxActive = enable
+
+	if enable then
+		tween(track, switchTween, { BackgroundColor3 = Color3.fromRGB(52, 199, 89) })
+		tween(thumb, switchTween, { Position = UDim2.fromOffset(25, 3) })
+		statusLabel.Text = "กำลังปรับกราฟิกให้เบาลงแบบสบายตา..."
+		applyLightComfort(true)
+		setWatcher(true)
+		scanWorld(true)
+		statusLabel.Text = "เปิดอยู่ • ลดเอฟเฟกต์ เงา และผิวซับซ้อนแล้ว"
+	else
+		tween(track, switchTween, { BackgroundColor3 = Color3.fromRGB(72, 72, 78) })
+		tween(thumb, switchTween, { Position = UDim2.fromOffset(3, 3) })
+		statusLabel.Text = "กำลังคืนค่ากราฟิกเดิม..."
+		setWatcher(false)
+		applyLightComfort(false)
+		scanWorld(false)
+		statusLabel.Text = "สถานะ: ปิดอยู่ • คืนค่าเดิมเรียบร้อย"
+	end
+
+	task.wait(0.35)
+	busySwitch = false
+end
+
+track.MouseButton1Click:Connect(function()
+	toggleGraphics(not gfxActive)
+end)
+
+-- ลากการ์ดได้ทั้งเมาส์และทัชสกรีน
+do
+	local dragging = false
+	local activeInput = nil
+	local dragOrigin = nil
+	local cardOrigin = nil
+
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			activeInput = input
+			dragOrigin = input.Position
+			cardOrigin = card.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	header.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			activeInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == activeInput and dragOrigin and cardOrigin then
+			local delta = input.Position - dragOrigin
+			card.Position = UDim2.new(
+				cardOrigin.X.Scale,
+				cardOrigin.X.Offset + delta.X,
+				cardOrigin.Y.Scale,
+				cardOrigin.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- เปิด-ปิดหน้าต่างค่อยๆ ไป ลื่นๆ ไม่กระชาก
+local isOpen = true
+local panelBusy = false
+local restPos = card.Position
+
+local function setPanelOpen(openState)
+	if panelBusy or isOpen == openState then
+		return
+	end
+	panelBusy = true
+	isOpen = openState
+
+	if openState then
+		restPos = card.Position
+		card.Position = UDim2.new(restPos.X.Scale, restPos.X.Offset, restPos.Y.Scale, restPos.Y.Offset + 14)
+		card.BackgroundTransparency = 0.55
+		cardScale.Scale = 0.96
+		card.Visible = true
+
+		tween(card, openTween, {
+			Position = restPos,
+			BackgroundTransparency = 0.08
+		})
+		tween(cardScale, openTween, { Scale = 1 })
+		task.wait(0.46)
+	else
+		restPos = card.Position
+		tween(card, closeTween, {
+			Position = UDim2.new(restPos.X.Scale, restPos.X.Offset, restPos.Y.Scale, restPos.Y.Offset + 12),
+			BackgroundTransparency = 0.65
+		})
+		tween(cardScale, closeTween, { Scale = 0.96 })
+		task.wait(0.39)
+		card.Visible = false
+		card.Position = restPos
+		card.BackgroundTransparency = 0.08
+		cardScale.Scale = 1
+	end
+
+	panelBusy = false
+end
+
+pillBtn.MouseButton1Click:Connect(function()
+	tween(pillBtn, uiTween, { BackgroundColor3 = Color3.fromRGB(58, 58, 62) })
+	task.delay(0.18, function()
+		if pillBtn and pillBtn.Parent then
+			tween(pillBtn, uiTween, { BackgroundColor3 = Color3.fromRGB(28, 28, 30) })
+		end
+	end)
+	setPanelOpen(not isOpen)
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	setPanelOpen(false)
+end)
 
