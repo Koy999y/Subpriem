@@ -8,7 +8,7 @@ local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local oldGui = playerGui:FindFirstChild("IosDynamicIslandGfx")
+local oldGui = playerGui:FindFirstChild("NeoGtXosGfxUI")
 if oldGui then
 	oldGui:Destroy()
 end
@@ -30,13 +30,13 @@ local function tween(obj, info, props)
 	return tw
 end
 
--- จังหวะค่อยๆ ไป ลื่นๆ สไตล์ iOS ไม่กระชาก
-local islandExpandTween = TweenInfo.new(0.52, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-local islandCollapseTween = TweenInfo.new(0.46, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
-local switchTween = TweenInfo.new(0.36, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+-- จังหวะค่อยๆ ไป ลื่นๆ ไม่กระชาก
+local openTween = TweenInfo.new(0.46, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local closeTween = TweenInfo.new(0.40, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+local switchTween = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local tapTween = TweenInfo.new(0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 
--- เก็บค่าเดิมไว้คืนสภาพเมื่อปิดสวิตช์ลดกราฟิก
+-- เก็บค่าเดิมสำหรับคืนสภาพ
 local backup = {
 	lighting = {
 		GlobalShadows = Lighting.GlobalShadows,
@@ -46,16 +46,20 @@ local backup = {
 		EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
 		EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale
 	},
+	monoFilter = nil,
 	postEffects = {},
 	atmosphere = {},
 	effects = {},
 	lights = {},
 	decals = {},
 	partsMat = {},
+	partsSize = {},
+	partsTrans = {},
 	meshFid = {}
 }
 
-local watcherConn = nil
+local watcherWorkspaceConn = nil
+local watcherCameraConn = nil
 local gfxEnabled = false
 local switchBusy = false
 
@@ -88,18 +92,51 @@ local function isOwnChar(obj)
 	return char ~= nil and obj:IsDescendantOf(char)
 end
 
-local function applyLightingExtreme(enable)
-	safeRun("ExtremeLighting", function()
+local function isLivingEntityPart(part)
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and model:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+	return false
+end
+
+local function setMonochromeFilter(enable)
+	if enable then
+		if not backup.monoFilter or not backup.monoFilter.Parent then
+			local cc = Instance.new("ColorCorrectionEffect")
+			cc.Name = "NeoGtMonoFilter"
+			cc.Saturation = -1
+			cc.Contrast = 0.14
+			cc.Brightness = 0.03
+			cc.Enabled = true
+			cc.Parent = Lighting
+			backup.monoFilter = cc
+		else
+			backup.monoFilter.Saturation = -1
+			backup.monoFilter.Enabled = true
+		end
+	elseif backup.monoFilter then
+		pcall(function()
+			backup.monoFilter:Destroy()
+		end)
+		backup.monoFilter = nil
+	end
+end
+
+local function applyLightingState(enable)
+	safeRun("LightingState", function()
 		if enable then
 			Lighting.GlobalShadows = false
-			Lighting.Brightness = 1.55
+			Lighting.Brightness = 1.65
 			Lighting.ExposureCompensation = 0
 			Lighting.FogEnd = 100000
 			pcall(function()
 				Lighting.EnvironmentSpecularScale = 0
-				Lighting.EnvironmentDiffuseScale = 0.15
+				Lighting.EnvironmentDiffuseScale = 0.1
 			end)
+			setMonochromeFilter(true)
 		else
+			setMonochromeFilter(false)
 			Lighting.GlobalShadows = backup.lighting.GlobalShadows
 			Lighting.Brightness = backup.lighting.Brightness
 			Lighting.ExposureCompensation = backup.lighting.ExposureCompensation
@@ -111,33 +148,35 @@ local function applyLightingExtreme(enable)
 		end
 
 		for _, obj in ipairs(Lighting:GetDescendants()) do
-			if isPostObj(obj) then
-				if enable then
-					if backup.postEffects[obj] == nil then
-						backup.postEffects[obj] = obj.Enabled
-					end
-					pcall(function() obj.Enabled = false end)
-				elseif backup.postEffects[obj] ~= nil then
-					local prev = backup.postEffects[obj]
-					backup.postEffects[obj] = nil
-					pcall(function() obj.Enabled = prev end)
-				end
-			elseif obj:IsA("Atmosphere") or obj:IsA("Clouds") then
-				if enable then
-					if obj:IsA("Atmosphere") and backup.atmosphere[obj] == nil then
-						backup.atmosphere[obj] = obj.Density
-						pcall(function() obj.Density = 0 end)
-					elseif obj:IsA("Clouds") and backup.atmosphere[obj] == nil then
-						backup.atmosphere[obj] = obj.Enabled
+			if obj ~= backup.monoFilter then
+				if isPostObj(obj) then
+					if enable then
+						if backup.postEffects[obj] == nil then
+							backup.postEffects[obj] = obj.Enabled
+						end
 						pcall(function() obj.Enabled = false end)
-					end
-				elseif backup.atmosphere[obj] ~= nil then
-					local prev = backup.atmosphere[obj]
-					backup.atmosphere[obj] = nil
-					if obj:IsA("Atmosphere") then
-						pcall(function() obj.Density = prev end)
-					elseif obj:IsA("Clouds") then
+					elseif backup.postEffects[obj] ~= nil then
+						local prev = backup.postEffects[obj]
+						backup.postEffects[obj] = nil
 						pcall(function() obj.Enabled = prev end)
+					end
+				elseif obj:IsA("Atmosphere") or obj:IsA("Clouds") then
+					if enable then
+						if obj:IsA("Atmosphere") and backup.atmosphere[obj] == nil then
+							backup.atmosphere[obj] = obj.Density
+							pcall(function() obj.Density = 0 end)
+						elseif obj:IsA("Clouds") and backup.atmosphere[obj] == nil then
+							backup.atmosphere[obj] = obj.Enabled
+							pcall(function() obj.Enabled = false end)
+						end
+					elseif backup.atmosphere[obj] ~= nil then
+						local prev = backup.atmosphere[obj]
+						backup.atmosphere[obj] = nil
+						if obj:IsA("Atmosphere") then
+							pcall(function() obj.Density = prev end)
+						elseif obj:IsA("Clouds") then
+							pcall(function() obj.Enabled = prev end)
+						end
 					end
 				end
 			end
@@ -145,17 +184,67 @@ local function applyLightingExtreme(enable)
 	end)
 end
 
-local function processExtremeObject(obj, enable)
+local function shrinkSkillVfx(part, enable)
+	if isOwnChar(part) or isLivingEntityPart(part) then
+		return
+	end
+
+	local lowerName = string.lower(part.Name)
+	local isSkillVfx = string.find(lowerName, "effect", 1, true)
+		or string.find(lowerName, "vfx", 1, true)
+		or string.find(lowerName, "slash", 1, true)
+		or string.find(lowerName, "hitbox", 1, true)
+		or string.find(lowerName, "projectile", 1, true)
+		or string.find(lowerName, "aura", 1, true)
+		or string.find(lowerName, "wave", 1, true)
+		or string.find(lowerName, "beam", 1, true)
+		or string.find(lowerName, "blast", 1, true)
+
+	if isSkillVfx then
+		if enable then
+			if backup.partsSize[part] == nil then
+				backup.partsSize[part] = part.Size
+			end
+			if backup.partsTrans[part] == nil then
+				backup.partsTrans[part] = part.Transparency
+			end
+			pcall(function()
+				part.Size = Vector3.new(0.001, 0.001, 0.001)
+				part.Transparency = 1
+			end)
+		else
+			if backup.partsSize[part] ~= nil then
+				local prevSize = backup.partsSize[part]
+				backup.partsSize[part] = nil
+				pcall(function() part.Size = prevSize end)
+			end
+			if backup.partsTrans[part] ~= nil then
+				local prevTrans = backup.partsTrans[part]
+				backup.partsTrans[part] = nil
+				pcall(function() part.Transparency = prevTrans end)
+			end
+		end
+	end
+end
+
+local function processTarget(obj, enable)
 	if isEffectObj(obj) then
 		if enable then
 			if obj:IsA("Explosion") then
 				pcall(function() obj:Destroy() end)
 				return
 			end
-			if backup.effects[obj] == nil and obj.Enabled ~= nil then
+			if backup.effects[obj] == nil then
 				backup.effects[obj] = obj.Enabled
 			end
-			pcall(function() obj.Enabled = false end)
+			pcall(function()
+				obj.Enabled = false
+				if obj:IsA("ParticleEmitter") then
+					obj.Rate = 0
+				elseif obj:IsA("Trail") then
+					obj.MaxLength = 0
+				end
+			end)
 		elseif backup.effects[obj] ~= nil then
 			local prev = backup.effects[obj]
 			backup.effects[obj] = nil
@@ -183,179 +272,118 @@ local function processExtremeObject(obj, enable)
 			backup.decals[obj] = nil
 			pcall(function() obj.Transparency = prev end)
 		end
-	elseif obj:IsA("BasePart") and not isOwnChar(obj) then
-		if enable then
-			if backup.partsMat[obj] == nil and obj.Material ~= Enum.Material.SmoothPlastic then
-				backup.partsMat[obj] = obj.Material
-			end
-			pcall(function()
-				obj.Material = Enum.Material.SmoothPlastic
-				if obj.CastShadow then
-					obj.CastShadow = false
-				end
-			end)
+	elseif obj:IsA("BasePart") then
+		shrinkSkillVfx(obj, enable)
 
-			if obj:IsA("MeshPart") then
-				if backup.meshFid[obj] == nil then
-					backup.meshFid[obj] = obj.RenderFidelity
+		if not isOwnChar(obj) and not isLivingEntityPart(obj) then
+			if enable then
+				if backup.partsMat[obj] == nil and obj.Material ~= Enum.Material.SmoothPlastic then
+					backup.partsMat[obj] = obj.Material
 				end
 				pcall(function()
-					obj.RenderFidelity = Enum.RenderFidelity.Performance
+					obj.Material = Enum.Material.SmoothPlastic
+					if obj.CastShadow then
+						obj.CastShadow = false
+					end
 				end)
-			end
-		else
-			if backup.partsMat[obj] ~= nil then
-				local prevMat = backup.partsMat[obj]
-				backup.partsMat[obj] = nil
-				pcall(function() obj.Material = prevMat end)
-			end
-			if obj:IsA("MeshPart") and backup.meshFid[obj] ~= nil then
-				local prevFid = backup.meshFid[obj]
-				backup.meshFid[obj] = nil
-				pcall(function() obj.RenderFidelity = prevFid end)
+
+				if obj:IsA("MeshPart") then
+					if backup.meshFid[obj] == nil then
+						backup.meshFid[obj] = obj.RenderFidelity
+					end
+					pcall(function()
+						obj.RenderFidelity = Enum.RenderFidelity.Performance
+					end)
+				end
+			else
+				if backup.partsMat[obj] ~= nil then
+					local prevMat = backup.partsMat[obj]
+					backup.partsMat[obj] = nil
+					pcall(function() obj.Material = prevMat end)
+				end
+				if obj:IsA("MeshPart") and backup.meshFid[obj] ~= nil then
+					local prevFid = backup.meshFid[obj]
+					backup.meshFid[obj] = nil
+					pcall(function() obj.RenderFidelity = prevFid end)
+				end
 			end
 		end
 	end
 end
 
-local function applyExtremeWorld(enable)
-	safeRun("ExtremeWorld", function()
+local function scanTargets(enable)
+	safeRun("ScanTargets", function()
 		local n = 0
 		for _, desc in ipairs(Workspace:GetDescendants()) do
-			processExtremeObject(desc, enable)
+			processTarget(desc, enable)
 			n += 1
-			if n % 500 == 0 then
+			if n % 550 == 0 then
 				task.wait()
+			end
+		end
+
+		local cam = Workspace.CurrentCamera
+		if cam then
+			for _, desc in ipairs(cam:GetDescendants()) do
+				processTarget(desc, enable)
 			end
 		end
 	end)
 end
 
-local function setExtremeWatcher(active)
-	if watcherConn then
-		watcherConn:Disconnect()
-		watcherConn = nil
+local function clearWatchers()
+	if watcherWorkspaceConn then
+		watcherWorkspaceConn:Disconnect()
+		watcherWorkspaceConn = nil
 	end
-	if active then
-		watcherConn = Workspace.DescendantAdded:Connect(function(obj)
+	if watcherCameraConn then
+		watcherCameraConn:Disconnect()
+		watcherCameraConn = nil
+	end
+end
+
+local function bindWatchers(active)
+	clearWatchers()
+	if not active then
+		return
+	end
+
+	watcherWorkspaceConn = Workspace.DescendantAdded:Connect(function(obj)
+		if gfxEnabled then
+			processTarget(obj, true)
+		end
+	end)
+
+	local cam = Workspace.CurrentCamera
+	if cam then
+		watcherCameraConn = cam.DescendantAdded:Connect(function(obj)
 			if gfxEnabled then
-				processExtremeObject(obj, true)
+				processTarget(obj, true)
 			end
 		end)
 	end
 end
 
--- สร้าง UI สไตล์ iOS Dynamic Island + RGB Border
+-- สร้าง UI สไตล์ Android ผสม Infinix XOS + Nubia Neo & GT + ขอบไฟ RGB
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "IosDynamicIslandGfx"
+screenGui.Name = "NeoGtXosGfxUI"
 screenGui.ResetOnSpawn = false
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.IgnoreGuiInset = true
 screenGui.Parent = playerGui
 
-local rgbColors = ColorSequence.new({
-	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 79, 129)),
-	ColorSequenceKeypoint.new(0.20, Color3.fromRGB(255, 190, 68)),
-	ColorSequenceKeypoint.new(0.40, Color3.fromRGB(64, 232, 152)),
-	ColorSequenceKeypoint.new(0.60, Color3.fromRGB(64, 178, 255)),
-	ColorSequenceKeypoint.new(0.80, Color3.fromRGB(162, 110, 255)),
-	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 79, 129))
+local rgbSeq = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 72, 128)),
+	ColorSequenceKeypoint.new(0.20, Color3.fromRGB(255, 195, 64)),
+	ColorSequenceKeypoint.new(0.40, Color3.fromRGB(56, 232, 152)),
+	ColorSequenceKeypoint.new(0.60, Color3.fromRGB(56, 182, 255)),
+	ColorSequenceKeypoint.new(0.80, Color3.fromRGB(165, 108, 255)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 72, 128))
 })
 
-local function addRgbBorder(target, thickness, transparency)
+local function addRgbFrameBorder(target, thickness, transparency)
 	local stroke = Instance.new("UIStroke")
-	stroke.Thickness = thickness or 1.5
-	stroke.Transparency = transparency or 0.16
+	stroke.Thickness = thickness or 1.6
+	stroke.Transparency = transparency or 0.14
 	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	stroke.Color = Color3.fromRGB(255, 255, 255)
-	stroke.Parent = target
-
-	local grad = Instance.new("UIGradient")
-	grad.Color = rgbColors
-	grad.Rotation = 0
-	grad.Parent = stroke
-
-	return stroke, grad
-end
-
--- ขนาดสถานะพับเป็น Dynamic Island ด้านบนสุดกึ่งกลางจอ กับสถานะกางออก
-local ISLAND_SIZE = UDim2.fromOffset(172, 36)
-local ISLAND_POS = UDim2.new(0.5, -86, 0, 12)
-
-local EXPANDED_SIZE = UDim2.fromOffset(334, 224)
-local EXPANDED_POS = UDim2.new(0.5, -167, 0, 14)
-
-local island = Instance.new("Frame")
-island.Name = "DynamicIsland"
-island.Size = EXPANDED_SIZE
-island.Position = EXPANDED_POS
-island.BackgroundColor3 = Color3.fromRGB(14, 14, 17)
-island.BackgroundTransparency = 0.06
-island.BorderSizePixel = 0
-island.Active = true
-island.ClipsDescendants = true
-island.Parent = screenGui
-
-local islandCorner = Instance.new("UICorner", island)
-islandCorner.CornerRadius = UDim.new(0, 28)
-
-local _, islandGrad = addRgbBorder(island, 1.6, 0.16)
-
--- แถบหัวด้านบนของ Dynamic Island (กดเพื่อพับ/กาง หรือลากเมื่อกางออก)
-local topBar = Instance.new("TextButton")
-topBar.Name = "IslandHeader"
-topBar.Size = UDim2.new(1, 0, 0, 44)
-topBar.Position = UDim2.fromOffset(0, 0)
-topBar.BackgroundTransparency = 1
-topBar.Text = ""
-topBar.AutoButtonColor = false
-topBar.Parent = island
-
-local dotIndicator = Instance.new("Frame")
-dotIndicator.Size = UDim2.fromOffset(8, 8)
-dotIndicator.Position = UDim2.fromOffset(16, 18)
-dotIndicator.BackgroundColor3 = Color3.fromRGB(142, 142, 147)
-dotIndicator.BorderSizePixel = 0
-dotIndicator.Parent = topBar
-Instance.new("UICorner", dotIndicator).CornerRadius = UDim.new(1, 0)
-
-local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -92, 1, 0)
-titleLabel.Position = UDim2.fromOffset(32, 0)
-titleLabel.BackgroundTransparency = 1
-titleLabel.TextColor3 = Color3.fromRGB(250, 250, 252)
-titleLabel.Text = "Dynamic GFX"
-titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextSize = 14
-titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Parent = topBar
-
-local pillBadge = Instance.new("TextLabel")
-pillBadge.Size = UDim2.fromOffset(54, 22)
-pillBadge.Position = UDim2.new(1, -66, 0.5, -11)
-pillBadge.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-pillBadge.BackgroundTransparency = 0.9
-pillBadge.TextColor3 = Color3.fromRGB(220, 220, 228)
-pillBadge.Text = "iOS"
-pillBadge.Font = Enum.Font.GothamSemibold
-pillBadge.TextSize = 11
-pillBadge.Parent = topBar
-Instance.new("UICorner", pillBadge).CornerRadius = UDim.new(1, 0)
-
--- เนื้อหาภายในเมื่อกางออก
-local content = Instance.new("Frame")
-content.Name = "Content"
-content.Size = UDim2.new(1, -28, 1, -56)
-content.Position = UDim2.fromOffset(14, 48)
-content.BackgroundTransparency = 1
-content.Parent = island
-
--- การ์ดสวิตช์สไตล์ iOS Settings
-local switchCard = Instance.new("Frame")
-switchCard.Size = UDim2.new(1, 0, 0, 52)
-switchCard.Position = UDim2.fromOffset(0, 0)
-switchCard.BackgroundColor3 = Color3.fromRGB(28, 28, 33)
-switchCard.BackgroundTransparency = 0.2
-switchCard.BorderSizePixel = 0
-switchCard.Parent = content
-Instance.new("UICorner", switchCard).CornerRadius = U
+	stroke.Color = Color3.fromRGB(2
